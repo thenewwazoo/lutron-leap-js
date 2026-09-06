@@ -99,7 +99,6 @@ export class BridgeFinder extends (EventEmitter as new () => TypedEmitter<Bridge
                 if (!addr.isLinkLocal() && !addr.isLoopback()) {
                     // TODO is this sufficient?
                     return _ip;
-                    break;
                 }
             } catch (e) {
                 // try again, but as ipv4
