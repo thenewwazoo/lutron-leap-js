@@ -32,6 +32,9 @@ export type BridgeNetInfo = {
 
 export class BridgeFinder extends (EventEmitter as new () => TypedEmitter<BridgeFinderEvents>) {
     private discovery?: MDNSServiceDiscovery;
+    // What was last reported for each mDNS service, so that an update which
+    // leaves the bridge's address alone is not reported again.
+    private reported = new Map<string, BridgeNetInfo>();
 
     constructor() {
         super();
@@ -42,16 +45,29 @@ export class BridgeFinder extends (EventEmitter as new () => TypedEmitter<Bridge
             type: 'lutron',
             protocol: Protocol.TCP,
         });
-        this.discovery.onAvailable((svc: MDNSService) => {
-            this.handleDiscovery(svc)
-                .then((bridgeInfo: BridgeNetInfo) => {
-                    this.emit('discovered', bridgeInfo);
-                })
-                .catch((e) => {
-                    logDebug('failed to handle discovery:', e);
-                    this.emit('failed', e);
-                });
-        });
+        this.discovery.onAvailable((svc: MDNSService) => this.handleAndEmit(svc, false));
+        // An update carries the new service first and the previous one second.
+        // A bridge that changes address (a new DHCP lease, or a lease regained
+        // after falling back to link-local) only ever arrives this way: its
+        // service id is unchanged, so it never becomes available again.
+        this.discovery.onUpdate((svc: MDNSService) => this.handleAndEmit(svc, true));
+    }
+
+    private handleAndEmit(svc: MDNSService, isUpdate: boolean): void {
+        this.handleDiscovery(svc)
+            .then((bridgeInfo: BridgeNetInfo) => {
+                if (isUpdate && isSameBridgeNetInfo(this.reported.get(svc.id), bridgeInfo)) {
+                    logDebug('bridge', bridgeInfo.bridgeid, 'updated without changing address; ignoring');
+                    return;
+                }
+
+                this.reported.set(svc.id, bridgeInfo);
+                this.emit('discovered', bridgeInfo);
+            })
+            .catch((e) => {
+                logDebug('failed to handle discovery:', e);
+                this.emit('failed', e);
+            });
     }
 
     private async handleDiscovery(svc: MDNSService): Promise<BridgeNetInfo> {
@@ -132,4 +148,8 @@ export class BridgeFinder extends (EventEmitter as new () => TypedEmitter<Bridge
             throw new Error(`could not get bridge serial number from ${tgt}: ${e}`);
         }
     }
+}
+
+function isSameBridgeNetInfo(a: BridgeNetInfo | undefined, b: BridgeNetInfo): boolean {
+    return a !== undefined && a.bridgeid === b.bridgeid && a.ipAddr === b.ipAddr && a.systype === b.systype;
 }

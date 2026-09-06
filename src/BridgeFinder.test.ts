@@ -1,14 +1,18 @@
 import { BridgeFinder, BridgeNetInfo } from './BridgeFinder';
 
-type ServiceHandler = (svc: any) => void;
+type ServiceHandler = (svc: any, previous?: any) => void;
 
 // Stands in for tinkerhub-mdns's MDNSServiceDiscovery so a test can hand the
 // finder whatever service records it likes.
 const mockDiscovery = {
     available: [] as ServiceHandler[],
+    updated: [] as ServiceHandler[],
     serviceData: new Map<string, any>(),
     onAvailable(handler: ServiceHandler) {
         this.available.push(handler);
+    },
+    onUpdate(handler: ServiceHandler) {
+        this.updated.push(handler);
     },
     destroy() {
         // nothing to tear down
@@ -40,6 +44,11 @@ function announce(svc: any) {
     mockDiscovery.available.forEach((handler) => handler(svc));
 }
 
+// tinkerhub-mdns passes the new service first and the one it replaced second.
+function update(svc: any, previous: any) {
+    mockDiscovery.updated.forEach((handler) => handler(svc, previous));
+}
+
 function nextDiscovered(): Promise<BridgeNetInfo> {
     return new Promise((resolve) => finder.once('discovered', resolve));
 }
@@ -54,6 +63,7 @@ function settle(): Promise<void> {
 
 beforeEach(() => {
     mockDiscovery.available = [];
+    mockDiscovery.updated = [];
     mockDiscovery.serviceData.clear();
     finder = new BridgeFinder();
     finder.beginSearching();
@@ -106,6 +116,71 @@ describe('address selection', () => {
         announce(service('one', ['169.254.10.20']));
 
         expect((await failed).message).toMatch(/could not get a useful address/);
+        await settle();
+        expect(onDiscovered).not.toHaveBeenCalled();
+    });
+});
+
+describe('re-announcement', () => {
+    it('reports a bridge again when its address changes', async () => {
+        const first = nextDiscovered();
+        const before = service('one', ['192.0.2.10']);
+        announce(before);
+        expect((await first).ipAddr).toEqual('192.0.2.10');
+
+        const second = nextDiscovered();
+        update(service('one', ['192.0.2.20']), before);
+        expect((await second).ipAddr).toEqual('192.0.2.20');
+    });
+
+    it('reports a bridge that regains a routable address after advertising only a link-local one', async () => {
+        const failed = nextFailed();
+        const before = service('one', ['169.254.10.20']);
+        announce(before);
+        expect((await failed).message).toMatch(/could not get a useful address/);
+
+        const discovered = nextDiscovered();
+        update(service('one', ['169.254.10.20', '192.0.2.10']), before);
+        expect((await discovered).ipAddr).toEqual('192.0.2.10');
+    });
+
+    it('does not report a bridge again when an update leaves its address alone', async () => {
+        const first = nextDiscovered();
+        const before = service('one', ['192.0.2.10']);
+        announce(before);
+        await first;
+
+        const onDiscovered = jest.fn();
+        finder.on('discovered', onDiscovered);
+        update(service('one', ['169.254.10.20', '192.0.2.10']), before);
+        update(service('one', ['192.0.2.10', 'fe80::1']), before);
+        await settle();
+
+        expect(onDiscovered).not.toHaveBeenCalled();
+    });
+
+    it('reports a bridge again when it becomes available at the same address', async () => {
+        const first = nextDiscovered();
+        announce(service('one', ['192.0.2.10']));
+        await first;
+
+        const second = nextDiscovered();
+        announce(service('one', ['192.0.2.10']));
+        expect((await second).ipAddr).toEqual('192.0.2.10');
+    });
+
+    it('keeps bridges apart', async () => {
+        const first = nextDiscovered();
+        announce(service('one', ['192.0.2.10'], 'Lutron-0123abcd.local'));
+        await first;
+
+        const second = nextDiscovered();
+        announce(service('two', ['192.0.2.10'], 'Lutron-4567ef01.local'));
+        expect((await second).bridgeid).toEqual('4567EF01');
+
+        const onDiscovered = jest.fn();
+        finder.on('discovered', onDiscovered);
+        update(service('one', ['192.0.2.10']), null);
         await settle();
         expect(onDiscovered).not.toHaveBeenCalled();
     });
