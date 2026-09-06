@@ -11,6 +11,9 @@ import { SmartBridge, LEAP_PORT } from './SmartBridge';
 
 const logDebug = debug('leap:protocol:discovery');
 
+const LINK_LOCAL_V4 = new ipaddress.Address4('169.254.0.0/16');
+const LOOPBACK_V4 = new ipaddress.Address4('127.0.0.0/8');
+
 type BridgeFinderEvents = {
     discovered: (bridgeInfo: BridgeNetInfo) => void;
     failed: (error: Error) => void;
@@ -102,8 +105,11 @@ export class BridgeFinder extends (EventEmitter as new () => TypedEmitter<Bridge
                 // try again, but as ipv4
                 logDebug('was not ipv6:', e);
                 try {
-                    const _ = new ipaddress.Address4(_ip);
-                    return _ip;
+                    const addr = new ipaddress.Address4(_ip);
+                    if (!addr.isInSubnet(LINK_LOCAL_V4) && !addr.isInSubnet(LOOPBACK_V4)) {
+                        return _ip;
+                    }
+                    logDebug('skipping unusable ipv4 address', _ip);
                 } catch (e) {
                     // okay, apparently it's some garbage. log it and move on
                     logDebug('could not parse HostAndPort', hostandport, 'because', e);
